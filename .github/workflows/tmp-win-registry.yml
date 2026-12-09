@@ -1,0 +1,20 @@
+name: tmp-win-registry
+on:
+  push:
+    branches: [tmp-win-registry]
+permissions:
+  contents: read
+jobs:
+  config:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: ./.github/actions/setup-bun
+      - name: Config tests
+        working-directory: packages/core
+        run: bun run test test/config
+        env:
+          OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: "true"
