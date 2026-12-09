@@ -1,4 +1,4 @@
-import { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
+import { BoxRenderable, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import type {
   ConnectionInfo,
@@ -25,6 +25,7 @@ import { useTheme } from "../context/theme"
 import {
   DIALOG_INSET,
   DIALOG_LIST_INSET,
+  dialogWidth,
   DialogBleed,
   DialogFooter,
   DialogHeader,
@@ -36,6 +37,7 @@ import { DialogSelect } from "../ui/dialog-select"
 import { Link } from "../ui/link"
 import { useToast } from "../ui/toast"
 import { errorMessage } from "../util/error"
+import { Locale } from "../util/locale"
 import {
   formInitialValues,
   formLabel,
@@ -67,6 +69,12 @@ const OPEN = Symbol("open")
 const SUBMIT = Symbol("submit")
 // Device-flow codes such as "R283-GOUEO"; when present they are copied instead of the URL.
 const OAUTH_CODE = /[A-Z0-9]{4}-[A-Z0-9]{4,5}/
+// The terminal gives the notice one row, so it carries the summary without the terms link; the full text stays in
+// the desktop app and `opencode auth login`.
+const NOTICE = "Requests follow Google's Unpaid Services Terms (logged and reviewed)."
+// Below the paste prompt's description sit its gap, the field, the layout's gap and the footer row. The dialog's
+// bottom padding can be cut without hiding any of them.
+const DESCRIPTION_FOOTER = 4
 
 // OpenCode Go connects through OpenCode, so it's only listed for people who already saved a Go key.
 export function integrationOptions(list: IntegrationInfo[]) {
@@ -690,6 +698,22 @@ function OAuthAuto(props: {
   const clipboard = useClipboard()
   const newDesigns = useNewDesigns()
   const theme = useTheme().surface("dialog")
+  const dimensions = useTerminalDimensions()
+  const [noticeFits, setNoticeFits] = createSignal(false)
+  let description: BoxRenderable | undefined
+  // The notice and its gap cost two rows, so it shows only while the drawn prompt still leaves room for its field
+  // and footer. Short terminals keep the prompt usable and drop the notice instead.
+  const measureNotice = () => {
+    if (!description || description.isDestroyed) return
+    const cost = noticeFits() ? 2 : 0
+    const bottom = description.screenY + description.height - cost
+    // A pre-layout height of 0 says nothing about the dialog.
+    setNoticeFits(description.height > 0 && bottom + 2 + DESCRIPTION_FOOTER <= dimensions().height)
+  }
+  createEffect(() => {
+    dimensions()
+    queueMicrotask(measureNotice)
+  })
   let timer: ReturnType<typeof setTimeout> | undefined
   let settled = false
 
@@ -800,8 +824,22 @@ function OAuthAuto(props: {
           },
         ]}
         description={() => (
-          <box gap={1}>
+          <box
+            gap={1}
+            ref={(value: BoxRenderable) => {
+              description = value
+            }}
+            onSizeChange={measureNotice}
+          >
             <text fg={theme.text.muted}>{props.attempt.instructions}</text>
+            <Show when={props.attempt.notice !== undefined && noticeFits()}>
+              <text fg={theme.text.muted} wrapMode="none">
+                {Locale.truncateWidth(
+                  NOTICE,
+                  Math.min(dialogWidth("medium"), dimensions().width - 2) - DIALOG_INSET * 2,
+                )}
+              </text>
+            </Show>
             <Link href={props.attempt.url} fg={theme.markdown.link} />
             <text fg={theme.text.muted}>
               Waiting for authorization… Press enter to open the link. If the browser can't reach this machine, paste

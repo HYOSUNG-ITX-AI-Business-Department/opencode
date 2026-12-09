@@ -90,6 +90,18 @@ fn attempt() -> Value {
     })
 }
 
+const GOOGLE_NOTICE: &str = "Requests on your Google AI Ultra plan follow Google's Unpaid Services Terms: Google logs prompts, code and \
+     responses to improve its models, including through human review. \
+     https://ai.google.dev/gemini-api/terms#unpaid-services";
+
+fn google() -> Value {
+    json!([{
+        "id": "google-ai-plan", "name": "Google AI Ultra plan",
+        "methods": [{ "type": "oauth", "id": "google", "label": "Sign in with Google (AI Ultra)" }],
+        "connections": [],
+    }])
+}
+
 fn fake(integrations: Value, status: Arc<Mutex<Value>>, mode: &'static str) -> Fake {
     Fake::new(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
         ("GET", "/api/location") => (
@@ -117,6 +129,15 @@ fn fake(integrations: Value, status: Arc<Mutex<Value>>, mode: &'static str) -> F
             attempt["mode"] = json!(if mode == "paste" { "auto" } else { mode });
             if mode == "paste" {
                 attempt["paste"] = json!(true);
+            }
+            // "google" carries the plan's notice; "google-none" is the same sign-in without one.
+            if mode.starts_with("google") {
+                attempt["mode"] = json!("auto");
+                attempt["paste"] = json!(true);
+                attempt["instructions"] = json!("Complete Google sign-in in your browser.");
+                if mode == "google" {
+                    attempt["notice"] = json!(GOOGLE_NOTICE);
+                }
             }
             (200, list(DIRECTORY, attempt))
         }
@@ -149,6 +170,10 @@ impl Kit {
     }
 
     fn with(integrations: Value, mode: &'static str) -> Self {
+        Self::sized(integrations, mode, 100, 40)
+    }
+
+    fn sized(integrations: Value, mode: &'static str, width: u16, height: u16) -> Self {
         let home = opencode_util::temp::tempdir().unwrap();
         let status = Arc::new(Mutex::new(pending()));
         let fake = fake(integrations, status.clone(), mode);
@@ -160,7 +185,7 @@ impl Kit {
             route: Route::Home,
             ..support::deps(Arc::new(fake))
         };
-        let harness = support::mount_on(support::dark_app(100, 40), deps, Args::default());
+        let harness = support::mount_on(support::dark_app(width, height), deps, Args::default());
         // Never a browser: record what would open.
         let opened = Rc::new(RefCell::new(Vec::new()));
         {
@@ -285,6 +310,55 @@ fn search_matches_integrations_by_id_as_well_as_name() {
     kit.app.type_text("google");
     kit.wait_gone("Acme");
     kit.wait_for_all(&["Gemini API key", "Google AI Ultra plan"]);
+}
+
+#[test]
+fn the_sign_in_notice_shows_on_one_row_while_the_paste_prompt_keeps_its_field_and_submit() {
+    for (width, height) in [(100, 40), (80, 24)] {
+        let kit = Kit::sized(google(), "google", width, height);
+        kit.connect();
+        kit.wait_for("Google AI Ultra plan");
+        kit.app.press("return");
+        kit.wait_for("Redirect URL");
+        let shown = kit.app.wait_until(WAIT, || kit.app.text().contains("Unpaid Services Terms"));
+        assert!(shown, "the notice never showed:\n{}", kit.app.text());
+        let screen = kit.app.text();
+        // The terminal shows its own one-row summary, never the provider's text or its link.
+        assert_eq!(screen.lines().filter(|line| line.contains("Unpaid Services Terms")).count(), 1, "{screen}");
+        assert!(!screen.contains("Google logs prompts"), "{screen}");
+        assert!(!screen.contains("ai.google.dev"), "{screen}");
+        assert!(screen.contains("Redirect URL"), "{screen}");
+        assert!(screen.contains("Submit"), "{screen}");
+    }
+}
+
+#[test]
+fn drops_the_sign_in_notice_when_the_paste_prompt_has_no_row_to_spare() {
+    let open = |mode: &'static str| {
+        let kit = Kit::sized(google(), mode, 60, 20);
+        kit.connect();
+        kit.wait_for("Google AI Ultra plan");
+        kit.app.press("return");
+        kit.wait_for("Redirect URL");
+        // The guard runs a frame after the prompt is laid out, so compare the settled screen.
+        kit.app.advance(Duration::from_millis(50));
+        kit
+    };
+    let with_notice = open("google");
+    let without_notice = open("google-none");
+    assert!(!with_notice.app.text().contains("Unpaid Services Terms"), "{}", with_notice.app.text());
+    assert_eq!(with_notice.app.text(), without_notice.app.text());
+}
+
+#[test]
+fn a_sign_in_without_a_notice_shows_no_notice_row() {
+    let kit = Kit::with(google(), "paste");
+    kit.connect();
+    kit.wait_for("Google AI Ultra plan");
+    kit.app.press("return");
+    let screen = kit.wait_for("Redirect URL");
+    assert!(!screen.contains("Unpaid Services Terms"), "{screen}");
+    assert!(!screen.contains("Requests follow Google's"), "{screen}");
 }
 
 #[test]

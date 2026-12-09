@@ -582,7 +582,14 @@ test("keeps the OAuth paste prompt layout without new designs", async () => {
   expect(frame.split("Authorize opensend in your browser.").length).toBe(2)
 })
 
-async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
+async function renderOAuth(input: {
+  paste?: true
+  newDesigns: boolean
+  notice?: string
+  url?: string
+  width?: number
+  height?: number
+}) {
   const calls = createFetch(async (url, request) => {
     const directory = decodeURIComponent(request.headers.get("x-opencode-directory") ?? process.cwd())
     const location = { directory, project: { id: "proj_test", directory, canonical: directory } }
@@ -604,10 +611,11 @@ async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
         location,
         data: {
           attemptID: "att_test",
-          url: "https://opensend.example.com/api/auth/oauth2/authorize?response_type=code",
+          url: input.url ?? "https://opensend.example.com/api/auth/oauth2/authorize?response_type=code",
           instructions: "Authorize opensend in your browser. This window will close automatically.",
           mode: "auto",
           ...(input.paste ? { paste: true } : {}),
+          ...(input.notice ? { notice: input.notice } : {}),
           time: { created: Date.now(), expires: Date.now() + 60_000 },
         },
       })
@@ -651,7 +659,7 @@ async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
         </ConfigProvider>
       </TestTuiContexts>
     ),
-    { width: 100, height: 30, kittyKeyboard: true, targetFps: 60 },
+    { width: input.width ?? 100, height: input.height ?? 30, kittyKeyboard: true, targetFps: 60 },
   )
   app.renderer.start()
 
@@ -660,3 +668,58 @@ async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
     [Symbol.asyncDispose]: async () => app.renderer.destroy(),
   }
 }
+
+const GOOGLE_NOTICE =
+  "Requests on your Google AI Ultra plan follow Google's Unpaid Services Terms: Google logs prompts, code and responses to improve its models, including through human review. https://ai.google.dev/gemini-api/terms#unpaid-services"
+
+test("shows the sign-in notice on one row while the paste prompt keeps its field and submit", async () => {
+  for (const newDesigns of [true, false]) {
+    for (const size of [
+      { width: 100, height: 40 },
+      { width: 80, height: 24 },
+    ]) {
+      await using fixture = await renderOAuth({ paste: true, notice: GOOGLE_NOTICE, newDesigns, ...size })
+      const frame = await fixture.app.waitForFrame(
+        (frame) => frame.includes("Redirect URL") && frame.includes("Requests follow Google's"),
+      )
+
+      // The terminal shows its own one-row summary, never the provider's text or its link.
+      expect(frame.split("\n").filter((line) => line.includes("Requests follow Google's"))).toHaveLength(1)
+      expect(frame.split("\n").filter((line) => line.includes("Unpaid Services Terms"))).toHaveLength(1)
+      expect(frame).not.toContain("Google logs prompts")
+      expect(frame).not.toContain("ai.google.dev")
+      expect(frame).toContain("Redirect URL")
+      expect(frame).toMatch(/submit/i)
+    }
+  }
+})
+
+test("drops the sign-in notice when the paste prompt has no row to spare", async () => {
+  const size = { width: 60, height: 20 }
+  for (const newDesigns of [true, false]) {
+    await using withNotice = await renderOAuth({ paste: true, notice: GOOGLE_NOTICE, newDesigns, ...size })
+    await using withoutNotice = await renderOAuth({ paste: true, newDesigns, ...size })
+    await withNotice.app.waitForFrame((frame) => frame.includes("Redirect URL"))
+    await withoutNotice.app.waitForFrame((frame) => frame.includes("Redirect URL"))
+    // The guard runs a frame after the prompt is laid out, so the settled frame is the one to compare.
+    await withNotice.app.renderOnce()
+    await withoutNotice.app.renderOnce()
+    const rows = (frame: string) => frame.split("\n").map((row) => row.trimEnd())
+
+    expect(rows(withNotice.app.captureCharFrame())).not.toContain("Requests follow Google's")
+    expect(rows(withNotice.app.captureCharFrame())).toEqual(rows(withoutNotice.app.captureCharFrame()))
+  }
+})
+
+test("shows no notice row for a sign-in without one", async () => {
+  for (const size of [
+    { width: 100, height: 40 },
+    { width: 80, height: 24 },
+    { width: 60, height: 20 },
+  ]) {
+    await using fixture = await renderOAuth({ paste: true, newDesigns: true, ...size })
+    const frame = await fixture.app.waitForFrame((frame) => frame.includes("Redirect URL"))
+    expect(frame).not.toContain("Requests follow Google's")
+    expect(frame).not.toContain("Unpaid Services Terms")
+  }
+})

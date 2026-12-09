@@ -14,10 +14,12 @@ use opencode_api::generated::{
 };
 use opencode_api::js::locale_compare;
 use opencode_store::Catalog;
-use opencode_ui::dialog::{DIALOG_INSET, DIALOG_LIST_INSET, DialogCx, FooterAction, FooterProps, footer, layout_view};
+use opencode_ui::dialog::{
+    DIALOG_INSET, DIALOG_LIST_INSET, DialogCx, DialogSize, FooterAction, FooterProps, footer, layout_view,
+};
 use opencode_ui::keymap::Slash;
 use opencode_ui::prompt::{PromptAction, PromptProps, prompt};
-use opencode_ui::select::{Gutter, SelectAction};
+use opencode_ui::select::{Gutter, SelectAction, truncate};
 
 use crate::local::Local;
 use crate::prelude::*;
@@ -26,6 +28,8 @@ use crate::prelude::*;
 const PRIORITY: [&str; 8] =
     ["opencode", "opencode-go", "google-ai-plan", "openai", "anthropic", "claude-agent", "github-copilot", "google"];
 const SIGN_IN: &str = "Sign in required →";
+/// The terminal gives the notice one row, so it carries the summary without the terms link.
+const NOTICE: &str = "Requests follow Google's Unpaid Services Terms (logged and reviewed).";
 const POLL: Duration = Duration::from_millis(500);
 
 /// What runs after a connect, with the integration whose providers' models to show (`onConnected`).
@@ -1005,7 +1009,40 @@ impl Oauth {
                     error.set_text(message).visible(true);
                 }
                 let instructions = Text::new(app, me.attempt.instructions.clone()).fg(cx.theme.text.muted);
-                let description = View::new(app).gap(1).child(&instructions).child(&link).child(&waiting).child(&error);
+                // The terminal gives the notice one row, cut at the dialog's content width.
+                let panel = DialogSize::Medium.width().min(u32::from(app.size().0.saturating_sub(2)));
+                let notice_width = panel.saturating_sub(2 * DIALOG_INSET) as usize;
+                let notice = me.attempt.notice.as_ref().map(|_| {
+                    Text::new(app, truncate(NOTICE, notice_width))
+                        .fg(cx.theme.text.muted)
+                        .wrap(WrapMode::None)
+                        .visible(false)
+                });
+                let description = View::new(app).gap(1).child(&instructions);
+                if let Some(notice) = &notice {
+                    description.add(notice);
+                }
+                description.add(&link).add(&waiting).add(&error);
+                // The notice and its gap cost two rows, so it shows only while the drawn prompt still leaves room
+                // for its field and footer. Short terminals keep the prompt usable and drop the notice instead.
+                if let Some(notice) = &notice {
+                    let shown = Rc::new(Cell::new(false));
+                    let app = cx.app.clone();
+                    let notice = notice.clone();
+                    description.on_resize(move |_cx, rect| {
+                        let (_, height) = app.size();
+                        let bottom = rect.screen_y + f64::from(rect.height) - if shown.get() { 2.0 } else { 0.0 };
+                        // Below the description sit its gap, the field, the layout's gap and the footer row. The
+                        // dialog's bottom padding can be cut without hiding any of them.
+                        let fits = rect.height > 0.0 && bottom + 2.0 + 4.0 <= f64::from(height);
+                        if fits == shown.get() {
+                            return;
+                        }
+                        shown.set(fits);
+                        notice.visible(fits);
+                        app.request_redraw();
+                    });
+                }
                 let on_confirm = Rc::new(bind!(me, |me, value: &str| {
                     if value.trim().is_empty() {
                         me.open();
